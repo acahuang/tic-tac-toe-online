@@ -1,5 +1,3 @@
-const { getStore } = require("@netlify/blobs");
-
 const headers = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "Content-Type",
@@ -9,6 +7,8 @@ const headers = {
 
 const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const ttlMs = 20 * 60 * 1000;
+
+global.rooms = global.rooms || new Map();
 
 function json(statusCode, body) {
   return {
@@ -28,6 +28,14 @@ function createRoomCode() {
   return code;
 }
 
+function clearOldRooms(now) {
+  for (const [code, room] of global.rooms.entries()) {
+    if (now - room.updatedAt > ttlMs) {
+      global.rooms.delete(code);
+    }
+  }
+}
+
 exports.handler = async (event) => {
   if (event.httpMethod === "OPTIONS") {
     return { statusCode: 204, headers };
@@ -39,18 +47,16 @@ exports.handler = async (event) => {
 
   const payload = JSON.parse(event.body || "{}");
   const now = Date.now();
-  const store = getStore({ name: "tic-tac-toe-rooms", consistency: "strong" });
+  clearOldRooms(now);
 
   if (payload.action === "create") {
     let code = createRoomCode();
-    let existing = await store.get(code, { type: "json" });
 
-    while (existing) {
+    while (global.rooms.has(code)) {
       code = createRoomCode();
-      existing = await store.get(code, { type: "json" });
     }
 
-    await store.setJSON(code, {
+    global.rooms.set(code, {
       answer: "",
       createdAt: now,
       offer: "",
@@ -66,16 +72,15 @@ exports.handler = async (event) => {
     return json(400, { error: "invalid_code" });
   }
 
-  const room = await store.get(code, { type: "json" });
+  const room = global.rooms.get(code);
 
-  if (!room || now - room.updatedAt > ttlMs) {
+  if (!room) {
     return json(404, { error: "room_not_found" });
   }
 
   if (payload.action === "putOffer") {
     room.offer = String(payload.offer || "");
     room.updatedAt = now;
-    await store.setJSON(code, room);
     return json(200, { ok: true });
   }
 
@@ -86,7 +91,6 @@ exports.handler = async (event) => {
   if (payload.action === "putAnswer") {
     room.answer = String(payload.answer || "");
     room.updatedAt = now;
-    await store.setJSON(code, room);
     return json(200, { ok: true });
   }
 
